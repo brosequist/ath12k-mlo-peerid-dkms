@@ -1,0 +1,162 @@
+From 378e659029d55cf57ee2eddf1d67672ed53c3bb4 Mon Sep 17 00:00:00 2001
+From: Baochen Qiang <baochen.qiang@oss.qualcomm.com>
+Date: Mon, 20 Jul 2026 14:43:26 +0800
+Subject: [PATCH] wifi: ath12k: introduce host_alloc_ml_id hardware parameter
+
+Different ath12k devices diverge on who allocates MLD peer id:
+WCN7850/QCC2072 have the firmware allocate it and notify the host via
+HTT_T2H_MSG_TYPE_MLO_RX_PEER_MAP event; While others let the host allocate
+it and pass it down through WMI_PEER_ASSOC_CMDID with
+ATH12K_WMI_FLAG_MLO_PEER_ID_VALID set.
+
+Currently ath12k host allocates this ID and sends it to firmware by
+default for all devices. This breaks WCN7850/QCC2072, because the host
+maintained ID may be different from the firmware-allocated one.
+Consequently data path may fail to find the dp peer and drop some received
+packets. From user point of view, this results in bugs reported in [1] or
+the 4-way handshake timeout issue.
+
+Add host_alloc_ml_id flag to struct ath12k_hw_params (and a copy on struct
+ath12k_hw for hot-path access) so subsequent patches can branch on it. Set
+true for QCN9274/IPQ5332/IPQ5424, false for WCN7850/QCC2072. The flag will
+be consumed by subsequent patches.
+
+Tested-on: WCN7850 hw2.0 PCI WLAN.HMT.1.1.c5-00302-QCAHMTSWPL_V1.0_V2.0_SILICONZ-1.115823.3
+
+Link: https://bugzilla.kernel.org/show_bug.cgi?id=221039 # 1
+Signed-off-by: Baochen Qiang <baochen.qiang@oss.qualcomm.com>
+Reviewed-by: Rameshkumar Sundaram <rameshkumar.sundaram@oss.qualcomm.com>
+Link: https://patch.msgid.link/20260720-ath12k-fw-allocated-ml-peer-id-v2-5-630632758a80@oss.qualcomm.com
+Signed-off-by: Jeff Johnson <jeff.johnson@oss.qualcomm.com>
+(backported from commit 378e659029d55cf57ee2eddf1d67672ed53c3bb4)
+[brosequist: context-only adjustment for Ubuntu 7.0.0-44.44, which has no
+ hw_params.client struct; the same fields are added with entries matched by name]
+Signed-off-by: brosequist <15953734+brosequist@users.noreply.github.com>
+---
+ drivers/net/wireless/ath/ath12k/core.h     |  1 +
+ drivers/net/wireless/ath/ath12k/hw.h       |  2 ++
+ drivers/net/wireless/ath/ath12k/mac.c      | 18 +++++++++++++++++-
+ drivers/net/wireless/ath/ath12k/wifi7/hw.c | 10 ++++++++++
+ 4 files changed, 30 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/ath/ath12k/core.h b/drivers/net/wireless/ath/ath12k/core.h
+index 442ce59..10cef32 100644
+--- a/drivers/net/wireless/ath/ath12k/core.h
++++ b/drivers/net/wireless/ath/ath12k/core.h
+@@ -774,6 +774,7 @@ struct ath12k_hw {
+ 
+ 	bool regd_updated;
+ 	bool use_6ghz_regd;
++	bool host_alloc_ml_id;
+ 
+ 	u8 num_radio;
+ 
+diff --git a/drivers/net/wireless/ath/ath12k/hw.h b/drivers/net/wireless/ath/ath12k/hw.h
+index da75d19..dee730d 100644
+--- a/drivers/net/wireless/ath/ath12k/hw.h
++++ b/drivers/net/wireless/ath/ath12k/hw.h
+@@ -217,6 +217,8 @@ struct ath12k_hw_params {
+ 
+ 	/* setup REO queue, frag etc only for primary link peer */
+ 	bool dp_primary_link_only:1;
++
++	bool host_alloc_ml_id;
+ };
+ 
+ struct ath12k_hw_ops {
+diff --git a/drivers/net/wireless/ath/ath12k/mac.c b/drivers/net/wireless/ath/ath12k/mac.c
+index 1494653..6c47ff4 100644
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -15174,8 +15174,9 @@ int ath12k_mac_allocate(struct ath12k_hw_group *ag)
+ 	int mac_id, device_id, total_radio, num_hw;
+ 	struct ath12k_base *ab;
+ 	struct ath12k_hw *ah;
+-	int ret, i, j;
++	bool conf = false;
+ 	u8 radio_per_hw;
++	int ret, i, j;
+ 
+ 	total_radio = 0;
+ 	for (i = 0; i < ag->num_devices; i++) {
+@@ -15216,6 +15217,20 @@ int ath12k_mac_allocate(struct ath12k_hw_group *ag)
+ 			}
+ 
+ 			ab = ag->ab[device_id];
++
++			/*
++			 * the assumption is all devices within an ah
++			 * share the same host_alloc_ml_id configuration
++			 */
++			if (j == 0) {
++				conf = ab->hw_params->host_alloc_ml_id;
++			} else if (conf != ab->hw_params->host_alloc_ml_id) {
++				ath12k_warn(ab, "inconsistent ML ID config within ah, device 0 uses %s allocated ID, while device %u doesn't\n",
++					    conf ? "host" : "firmware", device_id);
++				ret = -EINVAL;
++				goto err;
++			}
++
+ 			pdev_map[j].ab = ab;
+ 			pdev_map[j].pdev_idx = mac_id;
+ 			mac_id++;
+@@ -15240,6 +15255,7 @@ int ath12k_mac_allocate(struct ath12k_hw_group *ag)
+ 		}
+ 
+ 		ah->dev = ab->dev;
++		ah->host_alloc_ml_id = conf;
+ 
+ 		ag->ah[i] = ah;
+ 		ag->num_hw++;
+diff --git a/drivers/net/wireless/ath/ath12k/wifi7/hw.c b/drivers/net/wireless/ath/ath12k/wifi7/hw.c
+index 094e549..d880240 100644
+--- a/drivers/net/wireless/ath/ath12k/wifi7/hw.c
++++ b/drivers/net/wireless/ath/ath12k/wifi7/hw.c
+@@ -425,6 +425,8 @@ static const struct ath12k_hw_params ath12k_wifi7_hw_params[] = {
+ 		.current_cc_support = false,
+ 
+ 		.dp_primary_link_only = true,
++
++		.host_alloc_ml_id = true,
+ 	},
+ 	{
+ 		.name = "wcn7850 hw2.0",
+@@ -511,6 +513,8 @@ static const struct ath12k_hw_params ath12k_wifi7_hw_params[] = {
+ 		.current_cc_support = true,
+ 
+ 		.dp_primary_link_only = false,
++
++		.host_alloc_ml_id = false,
+ 	},
+ 	{
+ 		.name = "qcn9274 hw2.0",
+@@ -593,6 +597,8 @@ static const struct ath12k_hw_params ath12k_wifi7_hw_params[] = {
+ 		.current_cc_support = false,
+ 
+ 		.dp_primary_link_only = true,
++
++		.host_alloc_ml_id = true,
+ 	},
+ 	{
+ 		.name = "ipq5332 hw1.0",
+@@ -668,6 +674,8 @@ static const struct ath12k_hw_params ath12k_wifi7_hw_params[] = {
+ 		.bdf_addr_offset = 0xC00000,
+ 
+ 		.dp_primary_link_only = true,
++
++		.host_alloc_ml_id = true,
+ 	},
+ 	{
+ 		.name = "qcc2072 hw1.0",
+@@ -755,6 +763,8 @@ static const struct ath12k_hw_params ath12k_wifi7_hw_params[] = {
+ 		.current_cc_support = true,
+ 
+ 		.dp_primary_link_only = false,
++
++		.host_alloc_ml_id = false,
+ 	},
+ };
+ 
+-- 
+2.53.0
+
