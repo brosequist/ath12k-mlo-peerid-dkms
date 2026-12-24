@@ -2,7 +2,7 @@
 
 A DKMS package that backports the upstream Linux fix **"wifi: ath12k: support
 firmware-allocated MLD peer ID"** (mainline v7.2-rc6+) to **Ubuntu 26.04's
-`7.0.0-48-generic` kernel**, for Qualcomm **WCN7850** WiFi 7 cards (`ath12k`
+`7.0.0-56-generic` kernel**, for Qualcomm **WCN7850** WiFi 7 cards (`ath12k`
 / `ath12k_wifi7`, PCI `17cb:1107`).
 
 > **Unofficial and temporary.** This is not affiliated with Qualcomm, Canonical
@@ -10,11 +10,13 @@ firmware-allocated MLD peer ID"** (mainline v7.2-rc6+) to **Ubuntu 26.04's
 > only rebases them onto Ubuntu's 7.0 source and packages them. It becomes
 > obsolete once an Ubuntu kernel ships the fix (see [Retiring it](#retiring-it)).
 
-**Kernels:** `main` targets **7.0.0-48-generic** (package `7.0.0-48.1`). The
-original 7.0.0-44 package is the tag
+**Kernels:** `main` targets **7.0.0-56-generic** (package `7.0.0-56.1`). Earlier
+packages are tags: [`v7.0.0-48.1`](../../tree/v7.0.0-48.1) and
 [`v7.0.0-44.1`](../../tree/v7.0.0-44.1). Between -44 and -48 Ubuntu changed only
 `wmi.c`/`wmi.h` in ath12k (an endianness fix and bounds checks), which no patch
-here touches: the same 7 patches `git am` cleanly onto -48's source.
+here touches: the same 7 patches `git am` cleanly onto -48's source. Ubuntu's
+-56 ath12k source is byte-identical to -48's, so the -56 package differs from
+-48.1 only in `dkms.conf`.
 
 ## The bug
 
@@ -45,7 +47,7 @@ Tracking:
 
 ## What's in it
 
-| upstream | subject | on Ubuntu 7.0.0-44 / -48 |
+| upstream | subject | on Ubuntu 7.0.0-44 / -48 / -56 |
 |---|---|---|
 | 47abd2ca2815 | fix out-of-bounds clear_bit in ath12k_mac_dp_peer_cleanup() | already present, not included |
 | 21ca38bb6b53 | factor out peer assoc send-and-wait into a helper | clean cherry-pick |
@@ -57,10 +59,10 @@ Tracking:
 | 469d7e6077c1 | resolve PENDING ML peer ID from MLO_PEER_MAP HTT event | context-only adjustment (extra `survey_lock` init in 7.0) |
 
 - `patches/`: the 7 commits as they apply to Ubuntu's `linux-source-7.0.0`
-  ath12k tree (`git am`; made on 7.0.0-44.44, apply unchanged to 7.0.0-48.48). Upstream authorship, messages and
+  ath12k tree (`git am`; made on 7.0.0-44.44, apply unchanged to 7.0.0-48.48 and 7.0.0-56.56). Upstream authorship, messages and
   trailers are kept; each carries a `(cherry picked|backported from commit …)`
   line and the backporter's sign-off.
-- `dkms/`: Ubuntu's 7.0.0-48 `drivers/net/wireless/ath/ath12k` with those
+- `dkms/`: Ubuntu's 7.0.0-56 `drivers/net/wireless/ath/ath12k` with those
   patches applied, plus `dkms.conf`. It builds `ath12k` and `ath12k_wifi7`
   against Ubuntu's own mac80211/cfg80211; nothing else is replaced.
 - `install-and-test.sh`: installs via DKMS, hot-swaps the driver, and rolls
@@ -86,16 +88,19 @@ single-link MLO to an eero mesh (5 GHz and 6 GHz BSSIDs).
   gave 0 `dp_tx` errors and 0 WARNINGs, and the gateway answered immediately.
 - The deauth-then-reassociate path hasn't been reproduced on the patched
   driver yet.
-- **7.0.0-48:** built with DKMS and MOK-signed on the same machine (no
-  compiler warnings; the module carries the series' log string). Not yet
-  booted and roam-tested on -48; the code is the -44 package's plus Ubuntu's
-  own -48 `wmi.c`/`wmi.h` changes.
+- **7.0.0-48:** built with DKMS and MOK-signed on the same machine; the code
+  is the -44 package's plus Ubuntu's own -48 `wmi.c`/`wmi.h` changes. It ran
+  for 10 days and saw 2 natural roams, both with 0 `dp_tx` errors. No forced
+  roam test was run on -48.
+- **7.0.0-56:** built with DKMS and MOK-signed (the module carries the series'
+  log string), booted with the patched module loaded and 0 `dp_tx` errors.
+  Not yet roam-tested on -56.
 
 Reports from other hardware and setups are welcome; please open an issue.
 
 ## Install
 
-Requires `dkms`, `build-essential`, the matching `linux-headers-7.0.0-48-generic`,
+Requires `dkms`, `build-essential`, the matching `linux-headers-7.0.0-56-generic`,
 and `mokutil` if Secure Boot is on.
 
 1. **Secure Boot only, once:** enroll the DKMS signing key.
@@ -120,8 +125,8 @@ Expect kernel taint `O` (out-of-tree module) from now on.
 
 ## Kernel updates
 
-`dkms.conf` pins `BUILD_EXCLUSIVE_KERNEL` to `7.0.0-48-generic` on purpose:
-`dkms/` *is* Ubuntu's -48 ath12k source. On any other kernel DKMS skips the
+`dkms.conf` pins `BUILD_EXCLUSIVE_KERNEL` to `7.0.0-56-generic` on purpose:
+`dkms/` *is* Ubuntu's -56 ath12k source. On any other kernel DKMS skips the
 build without an error and the stock driver loads (fail-open). That means
 **after every new kernel you are back on the buggy driver until you re-port.**
 
